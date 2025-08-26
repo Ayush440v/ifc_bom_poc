@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IFC → BOM (Three IFCLoader)</title>
+    <style>
+      html, body { 
+        margin: 0; 
+        padding: 0;
+        height: 100vh; 
+        width: 100vw;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; 
+        background: #f8fafc;
+        overflow: hidden;
+      }
+      #app { 
+        display: grid; 
+        grid-template-columns: 67% 33%; 
+        height: 100vh; 
+        width: 100vw;
+        gap: 1px; 
+        box-sizing: border-box;
+        overflow: hidden;
+      }
+      #viewer { 
+        background: #f4f6f8; 
+        position: relative; 
+        border-radius: 8px 0 0 8px; 
+        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        overflow: hidden;
+        min-height: 0;
+      }
+      
+      .interaction-help {
+        position: absolute;
+        top: 16px;
+        left: 16px;
+        background: rgba(0, 0, 0, 0.85);
+        color: white;
+        padding: 16px 20px;
+        border-radius: 12px;
+        font-size: 12px;
+        line-height: 1.5;
+        backdrop-filter: blur(10px);
+        z-index: 10;
+        min-width: 280px;
+        transition: opacity 0.3s, transform 0.3s;
+      }
+      
+      .interaction-help.hidden {
+        opacity: 0;
+        transform: translateY(-10px);
+        pointer-events: none;
+      }
+      
+      .interaction-help h3 {
+        margin: 0 0 12px 0;
+        font-size: 14px;
+        font-weight: 700;
+        color: #60a5fa;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      
+      .interaction-help ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      
+      .interaction-help li {
+        margin: 8px 0;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      
+      .interaction-help .key {
+        background: rgba(255, 255, 255, 0.2);
+        padding: 4px 8px;
+        border-radius: 6px;
+        font-weight: 600;
+        font-size: 11px;
+        min-width: 80px;
+        text-align: center;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      
+      .interaction-help .close-btn {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        background: rgba(255, 255, 255, 0.2);
+        border: none;
+        color: white;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 14px;
+        transition: background 0.2s;
+      }
+      
+      .interaction-help .close-btn:hover {
+        background: rgba(255, 255, 255, 0.3);
+      }
+      
+      .show-help-btn {
+        position: absolute;
+        bottom: 16px;
+        left: 16px;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+        border: none;
+        padding: 8px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 12px;
+        backdrop-filter: blur(10px);
+        transition: background 0.2s;
+        z-index: 9;
+      }
+      
+      .show-help-btn:hover {
+        background: rgba(0, 0, 0, 0.85);
+      }
+      
+      .show-help-btn.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #sidebar { 
+        background: white; 
+        border-radius: 0 8px 8px 0; 
+        display: flex; 
+        flex-direction: column; 
+        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        overflow: hidden;
+        min-height: 0;
+        height: 100vh;
+      }
+      
+      /* Ensure all child elements stay within bounds */
+      #sidebar * {
+        box-sizing: border-box;
+      }
+      
+      #sidebar input, #sidebar select, #sidebar button {
+        max-width: 100%;
+      }
+      
+      header { 
+        padding: 16px; 
+        border-bottom: 1px solid #e5e7eb; 
+        display: flex; 
+        flex-direction: column;
+        gap: 12px; 
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+      }
+      
+      .header-title {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 8px;
+      }
+      
+      .header-controls {
+        display: flex;
+        flex-direction: row;
+        gap: 8px;
+        align-items: center;
+      }
+      
+      header h1 { font-size: 18px; margin: 0; font-weight: 700; }
+      header input[type="file"] { 
+        flex: 1;
+        background: rgba(255,255,255,0.1); 
+        border: 1px solid rgba(255,255,255,0.2); 
+        color: white; 
+        border-radius: 6px; 
+        padding: 8px 10px;
+        font-size: 12px;
+        box-sizing: border-box;
+      }
+      header input[type="file"]::file-selector-button {
+        background: rgba(255,255,255,0.2);
+        border: none;
+        color: white;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 11px;
+        margin-right: 8px;
+        cursor: pointer;
+      }
+      
+      header select {
+        flex: 1;
+        box-sizing: border-box;
+      }
+      
+      .btn { 
+        padding: 8px 12px; 
+        border: 1px solid #d1d5db; 
+        background: white; 
+        cursor: pointer; 
+        border-radius: 6px; 
+        font-size: 12px;
+        font-weight: 500;
+        transition: all 0.2s;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+      }
+      .btn:disabled { opacity: 0.5; cursor: default; }
+      .btn:hover:not(:disabled) { 
+        background: #f3f4f6; 
+        transform: translateY(-1px);
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      }
+      
+      .toolbar { 
+        display: flex; 
+        gap: 8px; 
+        padding: 12px 16px; 
+        background: #f9fafb;
+        border-bottom: 1px solid #e5e7eb;
+      }
+      
+      #search-container { 
+        padding: 12px 16px; 
+        border-bottom: 1px solid #e5e7eb;
+        background: white;
+      }
+      #search { 
+        width: 100%; 
+        padding: 10px 12px; 
+        border: 1px solid #d1d5db; 
+        border-radius: 8px; 
+        font-size: 13px;
+        transition: border-color 0.2s;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+      }
+      #search:focus {
+        outline: none;
+        border-color: #3b82f6;
+        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+      }
+      
+      .stats { 
+        padding: 18px 15px; 
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+      }
+      
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+        gap: 9px;
+        margin-top: 9px;
+      }
+      
+      .stat-item {
+        background: rgba(255, 255, 255, 0.95);
+        border-radius: 9px;
+        padding: 15px 12px;
+        text-align: center;
+        transition: transform 0.3s, box-shadow 0.3s, background 0.2s;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 3px 11px rgba(0, 0, 0, 0.1);
+        color: #374151;
+        margin: 3px;
+      }
+      
+      .stat-item:hover {
+        transform: translateY(-2px);
+        background: rgba(255, 255, 255, 1);
+        box-shadow: 0 6px 19px rgba(0, 0, 0, 0.15);
+      }
+      
+      .stat-value {
+        font-size: 18px;
+        font-weight: 800;
+        margin-bottom: 6px;
+        display: block;
+        color: #1f2937;
+        padding: 1px 0;
+      }
+      
+      .stat-label {
+        font-size: 8px;
+        font-weight: 600;
+        color: #6b7280;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        padding: 1px 0;
+      }
+      
+      .stats-title {
+        font-size: 14px;
+        font-weight: 700;
+        margin: 0 0 15px 0;
+        padding: 0 3px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        letter-spacing: 0.4px;
+      }
+      
+      .stats-title::before {
+        content: '📊';
+        font-size: 15px;
+      }
+      
+      #bom { 
+        flex: 1; 
+        overflow: auto; 
+        background: white;
+        min-height: 0;
+        max-height: 100%;
+      }
+      
+      #bom::-webkit-scrollbar {
+        height: 8px;
+        width: 8px;
+      }
+      
+      #bom::-webkit-scrollbar-track {
+        background: #f1f5f9;
+        border-radius: 4px;
+      }
+      
+      #bom::-webkit-scrollbar-thumb {
+        background: #cbd5e1;
+        border-radius: 4px;
+      }
+      
+      #bom::-webkit-scrollbar-thumb:hover {
+        background: #94a3b8;
+      }
+      
+      table { 
+        min-width: 720px; 
+        border-collapse: collapse; 
+        font-size: 12px;
+        background: white;
+        table-layout: fixed;
+      }
+      
+      th, td { 
+        padding: 10px 12px; 
+        border-bottom: 1px solid #f1f5f9; 
+        text-align: left; 
+        vertical-align: top;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      
+      /* Specific column widths for better layout */
+      th:nth-child(1), td:nth-child(1) { /* Type */
+        width: 120px;
+      }
+      
+      th:nth-child(2), td:nth-child(2) { /* Name */
+        width: 220px;
+      }
+      
+      th:nth-child(3), td:nth-child(3) { /* Material */
+        width: 150px;
+      }
+      
+      th:nth-child(4), td:nth-child(4) { /* Qty */
+        width: 80px;
+        text-align: center;
+      }
+      
+      th:nth-child(5), td:nth-child(5) { /* Unit Cost */
+        width: 120px;
+        text-align: right;
+      }
+      
+      th:nth-child(6), td:nth-child(6) { /* Total Cost */
+        width: 130px;
+        text-align: right;
+      }
+      
+      th { 
+        position: sticky; 
+        top: 0; 
+        background: #f8fafc; 
+        z-index: 5; 
+        font-weight: 600; 
+        font-size: 11px; 
+        text-transform: uppercase; 
+        color: #475569;
+        letter-spacing: 0.025em;
+        border-bottom: 2px solid #e2e8f0;
+      }
+      
+      td { line-height: 1.4; }
+      td small { font-size: 10px; color: #64748b; }
+      
+      tfoot td { 
+        font-weight: 700; 
+        background: #f8fafc; 
+        position: sticky; 
+        bottom: 0; 
+        border-top: 2px solid #e2e8f0;
+        color: #374151;
+      }
+      
+      .bom-row { 
+        cursor: pointer; 
+        transition: all 0.2s;
+        border-left: 3px solid transparent;
+      }
+      .bom-row:hover { 
+        background-color: #f8fafc; 
+        border-left-color: #cbd5e1;
+      }
+      .bom-row.selected { 
+        background-color: #eff6ff; 
+        border-left-color: #3b82f6;
+        box-shadow: inset 0 1px 0 rgba(59, 130, 246, 0.1);
+      }
+      
+      .loading { 
+        padding: 40px 20px; 
+        text-align: center; 
+        color: #64748b; 
+        font-style: italic;
+        background: white;
+      }
+      
+      .note { 
+        padding: 12px 16px; 
+        font-size: 12px; 
+        color: #475569; 
+        background: #f1f5f9; 
+        border-top: 1px solid #e2e8f0;
+        line-height: 1.4;
+      }
+      .note strong { color: #334155; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewer">
+        <div class="interaction-help" id="interaction-help">
+          <button class="close-btn" id="close-help">✕</button>
+          <h3>🖱️ 3D Navigation</h3>
+          <ul>
+            <li>
+              <span class="key">Left Click</span>
+              <span>Orbit around model</span>
+            </li>
+            <li>
+              <span class="key">Right Click</span>
+              <span>Pan view</span>
+            </li>
+            <li>
+              <span class="key">Scroll Wheel</span>
+              <span>Zoom in/out</span>
+            </li>
+            <li>
+              <span class="key">Shift + Click</span>
+              <span>Alternative pan</span>
+            </li>
+            <li>
+              <span class="key">Double Click</span>
+              <span>Auto-focus element</span>
+            </li>
+          </ul>
+        </div>
+        <button class="show-help-btn hidden" id="show-help">? Controls</button>
+      </div>
+      <aside id="sidebar">
+        <header>
+          <div class="header-title">
+            <h1>IFC → BOM</h1>
+          </div>
+          <div class="header-controls">
+            <input id="file" type="file" accept=".ifc" />
+            <select id="sampleFiles" style="background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 6px; padding: 8px 10px; font-size: 12px;">
+              <option value="">Load Sample...</option>
+              <option value="/Sample_IFC_Files/Ifc2x3_Duplex_Architecture.ifc">Duplex Architecture</option>
+              <option value="/Sample_IFC_Files/Ifc4_SampleHouse.ifc">Sample House (IFC4)</option>
+              <option value="/Sample_IFC_Files/Ifc2x3_SampleCastle.ifc">Sample Castle</option>
+            </select>
+          </div>
+        </header>
+        <div class="toolbar">
+          <button id="downloadCsv" class="btn" disabled>📄 CSV</button>
+          <button id="fitView" class="btn" disabled>🔍 Fit View</button>
+          <button id="clearHighlight" class="btn" disabled>✨ Clear</button>
+        </div>
+        <div id="search-container">
+          <input id="search" type="text" placeholder="Search BOM items..." />
+        </div>
+        <div id="stats"></div>
+        <div id="bom"></div>
+        <div class="note">
+          <strong>IFC BOM Extractor:</strong> Upload a real IFC file to generate BOM with 3D visualization, click-to-highlight elements, search/filter, and CSV export.
+        </div>
+      </aside>
+    </div>
+    <script type="module" src="/src/ifc-main.ts"></script>
+  </body>
+</html>

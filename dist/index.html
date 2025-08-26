@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IFC → BOM (Three IFCLoader)</title>
+    <style>
+      html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: #f8fafc; }
+      #app { display: grid; grid-template-columns: 1fr 450px; height: 100vh; gap: 1px; }
+      #viewer { background: #f4f6f8; position: relative; border-radius: 8px 0 0 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+      
+      #sidebar { 
+        background: white; 
+        border-radius: 0 8px 8px 0; 
+        display: flex; 
+        flex-direction: column; 
+        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        overflow: hidden;
+      }
+      
+      header { 
+        padding: 16px; 
+        border-bottom: 1px solid #e5e7eb; 
+        display: flex; 
+        gap: 12px; 
+        align-items: center;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+      }
+      header h1 { font-size: 18px; margin: 0; font-weight: 700; }
+      header input[type="file"] { 
+        flex: 1; 
+        background: rgba(255,255,255,0.1); 
+        border: 1px solid rgba(255,255,255,0.2); 
+        color: white; 
+        border-radius: 6px; 
+        padding: 8px 10px;
+        font-size: 12px;
+      }
+      header input[type="file"]::file-selector-button {
+        background: rgba(255,255,255,0.2);
+        border: none;
+        color: white;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 11px;
+        margin-right: 8px;
+        cursor: pointer;
+      }
+      
+      .btn { 
+        padding: 8px 12px; 
+        border: 1px solid #d1d5db; 
+        background: white; 
+        cursor: pointer; 
+        border-radius: 6px; 
+        font-size: 12px;
+        font-weight: 500;
+        transition: all 0.2s;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+      }
+      .btn:disabled { opacity: 0.5; cursor: default; }
+      .btn:hover:not(:disabled) { 
+        background: #f3f4f6; 
+        transform: translateY(-1px);
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      }
+      
+      .toolbar { 
+        display: flex; 
+        gap: 8px; 
+        padding: 12px 16px; 
+        background: #f9fafb;
+        border-bottom: 1px solid #e5e7eb;
+      }
+      
+      #search-container { 
+        padding: 12px 16px; 
+        border-bottom: 1px solid #e5e7eb;
+        background: white;
+      }
+      #search { 
+        width: 100%; 
+        padding: 10px 12px; 
+        border: 1px solid #d1d5db; 
+        border-radius: 8px; 
+        font-size: 13px;
+        transition: border-color 0.2s;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+      }
+      #search:focus {
+        outline: none;
+        border-color: #3b82f6;
+        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+      }
+      
+      .stats { 
+        padding: 16px; 
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+      }
+      
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 12px;
+        margin-top: 12px;
+      }
+      
+      .stat-item {
+        background: rgba(255, 255, 255, 0.15);
+        border-radius: 8px;
+        padding: 10px 12px;
+        text-align: center;
+        transition: transform 0.2s, background 0.2s;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      
+      .stat-item:hover {
+        transform: translateY(-1px);
+        background: rgba(255, 255, 255, 0.2);
+      }
+      
+      .stat-value {
+        font-size: 18px;
+        font-weight: 700;
+        margin-bottom: 2px;
+        display: block;
+      }
+      
+      .stat-label {
+        font-size: 10px;
+        font-weight: 500;
+        opacity: 0.9;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+      
+      .stats-title {
+        font-size: 14px;
+        font-weight: 600;
+        margin: 0 0 4px 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      
+      .stats-title::before {
+        content: '📊';
+        font-size: 16px;
+      }
+      
+      #bom { 
+        flex: 1; 
+        overflow-y: auto; 
+        background: white;
+      }
+      
+      table { 
+        width: 100%; 
+        border-collapse: collapse; 
+        font-size: 12px;
+        background: white;
+      }
+      
+      th, td { 
+        padding: 10px 12px; 
+        border-bottom: 1px solid #f1f5f9; 
+        text-align: left; 
+        vertical-align: top; 
+      }
+      
+      th { 
+        position: sticky; 
+        top: 0; 
+        background: #f8fafc; 
+        z-index: 5; 
+        font-weight: 600; 
+        font-size: 11px; 
+        text-transform: uppercase; 
+        color: #475569;
+        letter-spacing: 0.025em;
+        border-bottom: 2px solid #e2e8f0;
+      }
+      
+      td { line-height: 1.4; }
+      td small { font-size: 10px; color: #64748b; }
+      
+      tfoot td { 
+        font-weight: 700; 
+        background: #f8fafc; 
+        position: sticky; 
+        bottom: 0; 
+        border-top: 2px solid #e2e8f0;
+        color: #374151;
+      }
+      
+      .bom-row { 
+        cursor: pointer; 
+        transition: all 0.2s;
+        border-left: 3px solid transparent;
+      }
+      .bom-row:hover { 
+        background-color: #f8fafc; 
+        border-left-color: #cbd5e1;
+      }
+      .bom-row.selected { 
+        background-color: #eff6ff; 
+        border-left-color: #3b82f6;
+        box-shadow: inset 0 1px 0 rgba(59, 130, 246, 0.1);
+      }
+      
+      .loading { 
+        padding: 40px 20px; 
+        text-align: center; 
+        color: #64748b; 
+        font-style: italic;
+        background: white;
+      }
+      
+      .note { 
+        padding: 12px 16px; 
+        font-size: 12px; 
+        color: #475569; 
+        background: #f1f5f9; 
+        border-top: 1px solid #e2e8f0;
+        line-height: 1.4;
+      }
+      .note strong { color: #334155; }
+    </style>
+    <script type="module" crossorigin src="/assets/index-CEuWTuN-.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewer"></div>
+      <aside id="sidebar">
+        <header>
+          <h1>IFC → BOM</h1>
+          <input id="file" type="file" accept=".ifc" />
+          <select id="sampleFiles" style="background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: white; border-radius: 6px; padding: 8px 10px; font-size: 12px;">
+            <option value="">Load Sample...</option>
+            <option value="/Sample_IFC_Files/Ifc2x3_Duplex_Architecture.ifc">Duplex Architecture</option>
+            <option value="/Sample_IFC_Files/Ifc4_SampleHouse.ifc">Sample House (IFC4)</option>
+            <option value="/Sample_IFC_Files/Ifc2x3_SampleCastle.ifc">Sample Castle</option>
+          </select>
+        </header>
+        <div class="toolbar">
+          <button id="downloadCsv" class="btn" disabled>📄 CSV</button>
+          <button id="fitView" class="btn" disabled>🔍 Fit View</button>
+          <button id="clearHighlight" class="btn" disabled>✨ Clear</button>
+        </div>
+        <div id="search-container">
+          <input id="search" type="text" placeholder="Search BOM items..." />
+        </div>
+        <div id="stats"></div>
+        <div id="bom"></div>
+        <div class="note">
+          <strong>IFC BOM Extractor:</strong> Upload a real IFC file to generate BOM with 3D visualization, click-to-highlight elements, search/filter, and CSV export.
+        </div>
+      </aside>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,548 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { IFCLoader } from 'web-ifc-three/IFCLoader';
+import {
+  IFCWALL, IFCWALLSTANDARDCASE, IFCSLAB, IFCDOOR, IFCWINDOW,
+  IFCBEAM, IFCCOLUMN, IFCPLATE, IFCMEMBER, IFCCOVERING,
+  IFCFURNISHINGELEMENT, IFCELEMENTASSEMBLY, IFCFLOWTERMINAL, IFCBUILDINGELEMENTPROXY
+} from 'web-ifc';
+
+export type BomRow = { 
+  type: string; 
+  name: string; 
+  material?: string; 
+  count: number;
+  dimensions?: string;
+  volume?: number;
+  area?: number;
+  length?: number;
+  unitCost?: number;
+  totalCost?: number;
+  expressIDs: number[];
+};
+
+const container = document.getElementById('viewer') as HTMLDivElement;
+const fileInput = document.getElementById('file') as HTMLInputElement;
+const downloadBtn = document.getElementById('downloadCsv') as HTMLButtonElement;
+const fitBtn = document.getElementById('fitView') as HTMLButtonElement;
+const clearBtn = document.getElementById('clearHighlight') as HTMLButtonElement;
+const searchInput = document.getElementById('search') as HTMLInputElement;
+const statsDiv = document.getElementById('stats') as HTMLDivElement;
+const bomDiv = document.getElementById('bom') as HTMLDivElement;
+
+// three scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(container.clientWidth, container.clientHeight);
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf4f6f8);
+
+const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.1, 1000);
+camera.position.set(8, 6, 10);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+const grid = new THREE.GridHelper(50, 50);
+scene.add(grid);
+
+const axes = new THREE.AxesHelper(2);
+axes.position.y = 0.01;
+scene.add(axes);
+
+const light = new THREE.DirectionalLight(0xffffff, 1);
+light.position.set(10, 10, 10);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+
+const loader = new IFCLoader();
+loader.ifcManager.setWasmPath('https://cdn.jsdelivr.net/npm/web-ifc@0.0.46/');
+let currentModel: THREE.Mesh | null = null;
+let modelID: number | null = null;
+let currentBOM: BomRow[] = [];
+
+const IFC_CATEGORIES = [
+  IFCWALL, IFCWALLSTANDARDCASE, IFCSLAB, IFCDOOR, IFCWINDOW, IFCBEAM,
+  IFCCOLUMN, IFCPLATE, IFCMEMBER, IFCCOVERING, IFCFURNISHINGELEMENT,
+  IFCELEMENTASSEMBLY, IFCFLOWTERMINAL, IFCBUILDINGELEMENTPROXY
+];
+
+fileInput.addEventListener('change', async () => {
+  const file = fileInput.files?.[0];
+  if (!file) return;
+  reset();
+  loader.load(URL.createObjectURL(file), (model) => {
+    currentModel = model as any;
+    scene.add(model);
+    modelID = (loader.ifcManager as any).ifcAPI.GetModelID(0); // first loaded model
+    fitToObject(model);
+    buildBOM().then(rows => { 
+      currentBOM = rows; 
+      renderBOM(rows); 
+      fitBtn.disabled = false;
+      downloadBtn.disabled = false;
+    });
+  }, undefined, (e) => {
+    console.error('IFC parse error', e);
+  });
+});
+
+fitBtn.addEventListener('click', () => {
+  if (currentModel) fitToObject(currentModel);
+});
+
+clearBtn.addEventListener('click', () => {
+  resetHighlights();
+  document.querySelectorAll('.bom-row.selected').forEach(row => row.classList.remove('selected'));
+});
+
+downloadBtn.addEventListener('click', () => {
+  const csv = toCSV(currentBOM);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'bom.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+searchInput.addEventListener('input', () => {
+  filterBOM(searchInput.value.toLowerCase());
+});
+
+async function buildBOM(): Promise<BomRow[]> {
+  if (modelID == null) return [];
+  const rows: Record<string, BomRow> = {};
+  
+  for (const cat of IFC_CATEGORIES) {
+    let ids: number[] = [];
+    try {
+      ids = await loader.ifcManager.getAllItemsOfType(modelID, cat, false);
+    } catch (_) {
+      continue;
+    }
+    
+    for (const expressID of ids) {
+      const props: any = await loader.ifcManager.getItemProperties(modelID, expressID, true);
+      const typeName = props.__proto__?.constructor?.name || String(cat);
+      const name = props?.Name?.value || props?.type || 'Unnamed';
+      const material = await extractMaterial(modelID, expressID);
+      const dimensions = await extractDimensions(modelID, expressID);
+      const quantities = await extractQuantities(modelID, expressID);
+      const unitCost = await extractUnitCost(modelID, expressID, typeName);
+      
+      const key = `${typeName}::${name}::${material || ''}`;
+      
+      if (!rows[key]) {
+        rows[key] = { 
+          type: typeName, 
+          name, 
+          material: material || '', 
+          count: 0,
+          dimensions: dimensions?.description,
+          volume: dimensions?.volume,
+          area: dimensions?.area, 
+          length: dimensions?.length,
+          unitCost,
+          totalCost: 0,
+          expressIDs: []
+        };
+      }
+      
+      rows[key].count += 1;
+      rows[key].expressIDs.push(expressID);
+      
+      // Accumulate quantities for similar items
+      if (dimensions?.volume) {
+        rows[key].volume = (rows[key].volume || 0) + dimensions.volume;
+      }
+      if (dimensions?.area) {
+        rows[key].area = (rows[key].area || 0) + dimensions.area;
+      }
+      if (dimensions?.length) {
+        rows[key].length = (rows[key].length || 0) + dimensions.length;
+      }
+    }
+  }
+  
+  // Calculate total costs
+  Object.values(rows).forEach(row => {
+    if (row.unitCost) {
+      row.totalCost = row.unitCost * row.count;
+    }
+  });
+  
+  return Object.values(rows).sort((a, b) => (a.type + a.name).localeCompare(b.type + b.name));
+}
+
+async function extractMaterial(modelID: number, expressID: number): Promise<string | undefined> {
+  // Heuristic: scan property sets for any field containing "material"
+  const psets = await loader.ifcManager.getPropertySets(modelID, expressID, true);
+  if (Array.isArray(psets)) {
+    for (const p of psets) {
+      const n = (p?.Name?.value || p?.Name) ?? '';
+      const hasProps = (p as any)?.HasProperties;
+      if (Array.isArray(hasProps)) {
+        for (const hp of hasProps) {
+          const pn = hp?.Name?.value || hp?.Name || '';
+          const pv = hp?.NominalValue?.value || hp?.NominalValue || '';
+          const joined = `${n}:${pn}`.toLowerCase();
+          if (joined.includes('material') || pn.toLowerCase().includes('material')) {
+            if (typeof pv === 'string') return pv;
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+async function extractDimensions(modelID: number, expressID: number): Promise<{
+  description?: string;
+  volume?: number;
+  area?: number;
+  length?: number;
+} | undefined> {
+  try {
+    const psets = await loader.ifcManager.getPropertySets(modelID, expressID, true);
+    let dimensions: any = {};
+    
+    if (Array.isArray(psets)) {
+      for (const p of psets) {
+        const hasProps = (p as any)?.HasProperties;
+        if (Array.isArray(hasProps)) {
+          for (const hp of hasProps) {
+            const pn = (hp?.Name?.value || hp?.Name || '').toLowerCase();
+            const pv = hp?.NominalValue?.value || hp?.NominalValue;
+            
+            // Look for common dimension properties
+            if (pn.includes('volume') && typeof pv === 'number') {
+              dimensions.volume = pv;
+            } else if (pn.includes('area') && typeof pv === 'number') {
+              dimensions.area = pv;
+            } else if (pn.includes('length') && typeof pv === 'number') {
+              dimensions.length = pv;
+            } else if (pn.includes('width') && typeof pv === 'number') {
+              dimensions.width = pv;
+            } else if (pn.includes('height') && typeof pv === 'number') {
+              dimensions.height = pv;
+            } else if (pn.includes('thickness') && typeof pv === 'number') {
+              dimensions.thickness = pv;
+            }
+          }
+        }
+      }
+    }
+    
+    // Calculate volume from dimensions if not directly available
+    if (!dimensions.volume && dimensions.length && dimensions.width && dimensions.height) {
+      dimensions.volume = dimensions.length * dimensions.width * dimensions.height;
+    }
+    
+    // Create description from available dimensions
+    const parts = [];
+    if (dimensions.length) parts.push(`L:${dimensions.length.toFixed(2)}m`);
+    if (dimensions.width) parts.push(`W:${dimensions.width.toFixed(2)}m`);
+    if (dimensions.height) parts.push(`H:${dimensions.height.toFixed(2)}m`);
+    if (dimensions.thickness) parts.push(`T:${dimensions.thickness.toFixed(2)}m`);
+    
+    return {
+      description: parts.length > 0 ? parts.join(' × ') : undefined,
+      volume: dimensions.volume,
+      area: dimensions.area,
+      length: dimensions.length
+    };
+  } catch (error) {
+    return undefined;
+  }
+}
+
+async function extractQuantities(modelID: number, expressID: number): Promise<any> {
+  try {
+    // Try to get quantity sets if available
+    const props: any = await loader.ifcManager.getItemProperties(modelID, expressID, true);
+    return props; // For now, return full properties - can be enhanced later
+  } catch (error) {
+    return undefined;
+  }
+}
+
+async function extractUnitCost(modelID: number, expressID: number, typeName: string): Promise<number | undefined> {
+  try {
+    const psets = await loader.ifcManager.getPropertySets(modelID, expressID, true);
+    
+    if (Array.isArray(psets)) {
+      for (const p of psets) {
+        const hasProps = (p as any)?.HasProperties;
+        if (Array.isArray(hasProps)) {
+          for (const hp of hasProps) {
+            const pn = (hp?.Name?.value || hp?.Name || '').toLowerCase();
+            const pv = hp?.NominalValue?.value || hp?.NominalValue;
+            
+            if ((pn.includes('cost') || pn.includes('price')) && typeof pv === 'number') {
+              return pv;
+            }
+          }
+        }
+      }
+    }
+    
+    // Fallback: estimate cost based on type (demo purposes)
+    return getEstimatedCost(typeName);
+  } catch (error) {
+    return getEstimatedCost(typeName);
+  }
+}
+
+function getEstimatedCost(typeName: string): number | undefined {
+  // Basic cost estimation for demo purposes (per unit)
+  const costMap: Record<string, number> = {
+    'IfcWall': 150,
+    'IfcWallStandardCase': 150,
+    'IfcSlab': 120,
+    'IfcDoor': 300,
+    'IfcWindow': 250,
+    'IfcBeam': 200,
+    'IfcColumn': 180,
+    'IfcPlate': 100,
+    'IfcMember': 80,
+    'IfcCovering': 60,
+    'IfcFurnishingElement': 400,
+    'IfcFlowTerminal': 500,
+    'IfcBuildingElementProxy': 100
+  };
+  
+  return costMap[typeName];
+}
+
+function renderBOM(rows: BomRow[]) {
+  const total = rows.reduce((acc, r) => acc + r.count, 0);
+  const totalCost = rows.reduce((acc, r) => acc + (r.totalCost || 0), 0);
+  const totalVolume = rows.reduce((acc, r) => acc + (r.volume || 0), 0);
+  
+  // Update stats
+  const uniqueTypes = new Set(rows.map(r => r.type)).size;
+  statsDiv.innerHTML = `
+    <strong>${rows.length}</strong> unique items • 
+    <strong>${total}</strong> total elements • 
+    <strong>${uniqueTypes}</strong> types
+    ${totalCost > 0 ? ` • Est. cost: <strong>$${totalCost.toFixed(0)}</strong>` : ''}
+    ${totalVolume > 0 ? ` • Volume: <strong>${totalVolume.toFixed(2)}m³</strong>` : ''}
+  `;
+  
+  const table = document.createElement('table');
+  table.innerHTML = `
+    <thead>
+      <tr>
+        <th>Type</th>
+        <th>Name</th>
+        <th>Material</th>
+        <th>Dimensions</th>
+        <th>Qty</th>
+        <th>Unit Cost</th>
+        <th>Total Cost</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rows.map((r, index) => `
+        <tr class="bom-row" data-index="${index}" data-express-ids="${r.expressIDs.join(',')}" 
+            data-search-text="${(r.type + ' ' + r.name + ' ' + (r.material || '')).toLowerCase()}">
+          <td>${escapeHTML(r.type.replace('Ifc', ''))}</td>
+          <td>${escapeHTML(r.name)}</td>
+          <td>${escapeHTML(r.material || '-')}</td>
+          <td>
+            ${r.dimensions ? escapeHTML(r.dimensions) : ''}
+            ${r.volume ? `<br><small>Vol: ${r.volume.toFixed(3)}m³</small>` : ''}
+            ${r.area ? `<br><small>Area: ${r.area.toFixed(2)}m²</small>` : ''}
+          </td>
+          <td>${r.count}</td>
+          <td>${r.unitCost ? `$${r.unitCost.toFixed(0)}` : '-'}</td>
+          <td>${r.totalCost ? `$${r.totalCost.toFixed(0)}` : '-'}</td>
+        </tr>
+      `).join('')}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="4"><strong>Total</strong></td>
+        <td><strong>${total}</strong></td>
+        <td></td>
+        <td><strong>${totalCost > 0 ? `$${totalCost.toFixed(0)}` : '-'}</strong></td>
+      </tr>
+    </tfoot>
+  `;
+  
+  bomDiv.replaceChildren(table);
+  
+  // Add click handlers for row highlighting
+  table.querySelectorAll('.bom-row').forEach(row => {
+    row.addEventListener('click', () => {
+      highlightElements(row.getAttribute('data-express-ids')?.split(',').map(Number) || []);
+      // Update row selection styling
+      table.querySelectorAll('.bom-row').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+      clearBtn.disabled = false;
+    });
+  });
+}
+
+function filterBOM(searchTerm: string) {
+  const rows = document.querySelectorAll('.bom-row');
+  let visibleCount = 0;
+  
+  rows.forEach(row => {
+    const searchText = row.getAttribute('data-search-text') || '';
+    if (searchText.includes(searchTerm)) {
+      (row as HTMLElement).style.display = '';
+      visibleCount++;
+    } else {
+      (row as HTMLElement).style.display = 'none';
+    }
+  });
+  
+  // Update visible count in search placeholder
+  if (searchTerm && visibleCount !== rows.length) {
+    searchInput.placeholder = `Found ${visibleCount} of ${rows.length} items`;
+  } else {
+    searchInput.placeholder = 'Search BOM items...';
+  }
+}
+
+let highlightedMaterial: THREE.MeshLambertMaterial | null = null;
+const originalMaterials = new Map<number, THREE.Material | THREE.Material[]>();
+
+function highlightElements(expressIDs: number[]) {
+  // Reset previous highlights
+  resetHighlights();
+  
+  if (!currentModel || !modelID) return;
+  
+  // Create highlight material
+  highlightedMaterial = new THREE.MeshLambertMaterial({ 
+    color: 0xff6b35, 
+    transparent: true, 
+    opacity: 0.8 
+  });
+  
+  // Find and highlight meshes
+  currentModel.traverse((child) => {
+    if ((child as any).geometry && (child as any).material) {
+      const mesh = child as THREE.Mesh;
+      const expressID = (mesh as any).expressID;
+      
+      if (expressID && expressIDs.includes(expressID)) {
+        // Store original material
+        originalMaterials.set(expressID, mesh.material);
+        // Apply highlight material
+        mesh.material = highlightedMaterial;
+      }
+    }
+  });
+}
+
+function resetHighlights() {
+  if (!currentModel) return;
+  
+  // Restore original materials
+  currentModel.traverse((child) => {
+    if ((child as any).geometry && (child as any).material) {
+      const mesh = child as THREE.Mesh;
+      const expressID = (mesh as any).expressID;
+      
+      if (expressID && originalMaterials.has(expressID)) {
+        mesh.material = originalMaterials.get(expressID)!;
+        originalMaterials.delete(expressID);
+      }
+    }
+  });
+  
+  // Dispose highlight material
+  if (highlightedMaterial) {
+    highlightedMaterial.dispose();
+    highlightedMaterial = null;
+  }
+}
+
+function toCSV(rows: BomRow[]): string {
+  const header = ['Type', 'Name', 'Material', 'Dimensions', 'Qty', 'Volume (m³)', 'Area (m²)', 'Unit Cost', 'Total Cost'];
+  const body = rows.map(r => [
+    r.type.replace('Ifc', ''), 
+    r.name, 
+    r.material || '', 
+    r.dimensions || '',
+    String(r.count),
+    r.volume ? r.volume.toFixed(3) : '',
+    r.area ? r.area.toFixed(2) : '',
+    r.unitCost ? r.unitCost.toFixed(0) : '',
+    r.totalCost ? r.totalCost.toFixed(0) : ''
+  ]);
+  const esc = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
+  return [header, ...body].map(cols => cols.map(esc).join(',')).join('\n');
+}
+
+function escapeHTML(s: string) {
+  return s.replace(/[&<>"']/g, (m) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
+  }[m] as string));
+}
+
+function fitToObject(obj: THREE.Object3D) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = new THREE.Vector3(); box.getSize(size);
+  const center = new THREE.Vector3(); box.getCenter(center);
+
+  const maxDim = Math.max(size.x, size.y, size.z);
+  const fov = camera.fov * (Math.PI / 180);
+  let cameraZ = Math.abs(maxDim / (2 * Math.tan(fov / 2)));
+  cameraZ *= 1.5;
+
+  camera.position.set(center.x + cameraZ, center.y + cameraZ * 0.6, center.z + cameraZ);
+  camera.lookAt(center);
+  controls.target.copy(center);
+  controls.update();
+}
+
+function onResize() {
+  const w = container.clientWidth;
+  const h = container.clientHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+}
+window.addEventListener('resize', onResize);
+
+function loop() {
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+loop();
+
+function reset() {
+  resetHighlights();
+  bomDiv.innerHTML = '<div class="loading">Processing IFC file...</div>';
+  statsDiv.innerHTML = '';
+  searchInput.value = '';
+  searchInput.placeholder = 'Search BOM items...';
+  currentBOM = [];
+  
+  if (currentModel) {
+    scene.remove(currentModel);
+    currentModel.traverse(obj => {
+      if ((obj as any).geometry) (obj as any).geometry.dispose();
+      if ((obj as any).material) {
+        const mat = (obj as any).material;
+        if (Array.isArray(mat)) mat.forEach(m => m.dispose());
+        else mat.dispose();
+      }
+    });
+    currentModel = null;
+  }
+  
+  modelID = null;
+  fitBtn.disabled = true;
+  downloadBtn.disabled = true;
+  clearBtn.disabled = true;
+}
